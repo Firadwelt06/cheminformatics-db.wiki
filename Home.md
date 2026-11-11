@@ -3,9 +3,9 @@
 
 <img width="1600" height="700" alt="substructure-plan" src="https://github.com/user-attachments/assets/fc8ba62f-a539-471a-a919-d0f413f31ff1" />
 
-I ran a substructure query in PostgreSQL and looked at the plan. The planner expected two matching molecules. The query returned 1,367.
+I ran a substructure query in PostgreSQL and looked at the plan. The planner expected two matching molecules but the query returned 1,367.
 
-That is not a typo. On my checked-in BBBP dataset, the plan estimated `rows=2`; `EXPLAIN ANALYZE` reported `actual rows=1367`. The predicate was a benzene-ring substructure search against RDKit's stored molecular type. One simple plan line captured the problem: PostgreSQL can execute this chemistry operation, but its planner has little idea how many molecules it will match.
+That is not a typo. On my checked-in BBBP dataset, the plan estimated `rows=2` and `EXPLAIN ANALYZE` reported `actual rows=1367`. The predicate was a benzene-ring substructure search against RDKit's stored molecular type. And one simple plan line captured the problem: PostgreSQL can execute this chemistry operation, but its planner has little idea how many molecules it will match.
 
 > **Screenshot callout:** estimated rows **2** → actual rows **1,367**  
 > `Seq Scan on molecules (cost=0.00..135.69 rows=2 width=414)`  
@@ -13,7 +13,7 @@ That is not a typo. On my checked-in BBBP dataset, the plan estimated `rows=2`; 
 > `actual time=0.127..275.074 rows=1367 loops=1`  
 > `Execution Time: 275.966 ms`
 
-The measurement is from one run on a small, single-machine dataset with no substructure index built. Treat the runtime as an illustration, not a performance promise. The row-estimate mismatch is the more interesting result.
+The measurement is from one run on a small, single-machine dataset with no substructure index built. Which is why I treat the runtime as an illustration, not a performance promise and the row-estimate mismatch is the more interesting result.
 
 ## What is a substructure search?
 
@@ -21,13 +21,13 @@ A substructure search asks whether a query pattern of atoms and bonds appears in
 
 ## Three things the planner can't see
 
-**1. How selective the chemistry pattern is.** PostgreSQL needs to estimate how many rows satisfy a filter so it can choose a plan. Here the generic `contsel` estimator guesses 0.1%—about two rows out of 1,975 molecules—without understanding that benzene rings are common in this dataset. In reality, 1,367 rows matched. A bad estimate can lead the planner toward a poor strategy once tables and indexes grow.
+**1. How selective the chemistry pattern is.** PostgreSQL needs to estimate how many rows satisfy a filter so it can choose a plan. Here the generic `contsel` estimator guesses 0.1% which is about two rows out of 1,975 molecules—without understanding that benzene rings are common in this dataset. In reality, 1,367 rows matched. **_"A bad estimate can lead the planner toward a poor strategy once tables and indexes grow."_**
 
 **2. What the operation really costs.** The RDKit cartridge functions are priced at `procost = 1`, a low planner cost that does not represent the real work of comparing molecular graphs. Planner costs are relative estimates, not milliseconds, but unrealistic function costs can still distort choices between scans, joins, and indexes. This query did a sequential scan; an index may help, but it needs to be built and benchmarked rather than assumed to solve every workload.
 
 **3. Whether a string describes valid chemistry.** SQL sees a value and an operator; it does not independently validate chemical structure. SMILES can be syntactically well-formed while chemically impossible: `C(C)(C)(C)(C)C` describes a carbon with five carbon bonds. RDKit rejects it during molecular sanitization, so the ingestion path has to parse and validate structures before they become trusted searchable data.
 
-These are different responsibilities. PostgreSQL's planner estimates and chooses a query plan; RDKit parses and evaluates chemistry. Good database design has to account for both.
+These are the different responsibilities. PostgreSQL's planner estimates and chooses a query plan; RDKit parses and evaluates the chemistry as a good database design has to account for both.
 
 <img width="1800" height="960" alt="schema-diagram" src="https://github.com/user-attachments/assets/640b597b-5811-4008-ba09-9972848a684d" />
 
@@ -37,7 +37,6 @@ These are different responsibilities. PostgreSQL's planner estimates and chooses
 There is a particularly sneaky edge case: RDKit treats an empty SMILES string as a valid molecule with zero atoms. A check like `mol IS NOT NULL` would accept it, and an ingestion pipeline could quietly store a junk row that isn't a chemical structure at all.
 
 <img width="1600" height="700" alt="evidence-empty-smiles" src="https://github.com/user-attachments/assets/fea8329d-eee6-448d-890d-320eab93d052" />
-
 
 The loader therefore checks atom count as well as parse success and routes null parses or zero-atom molecules into `ingest_rejects`. The current CSV run had 2,039 rows, zero rejects, and 1,975 distinct molecules. That clean result doesn't make the guard unnecessary; it means the guard did its job on this file and is ready for dirtier inputs.
 
@@ -58,14 +57,13 @@ WHERE m.mol_id IN (
     HAVING count(DISTINCT label) > 1)
 ORDER BY m.mol_id, r.row_idx;
 ```
-
 <img width="1600" height="700" alt="evidence-duplicate-labels" src="https://github.com/user-attachments/assets/3b919f6d-5750-4156-ac10-1c04f3a5ff86" />
 
 Look at the raw strings, not just the labels. For example, one conflicting pair is aspirin written as `CC(=O)Oc1ccccc1C(O)=O` and `C1=CC=CC(=C1C(O)=O)OC(C)=O`. Those are different SMILES traversals of the same familiar structure; the database links both records to the same canonical molecule, yet one is labeled 0 and the other 1.
 
-My hypothesis is that these conflicts reflect label or source-record noise, or differences in how measurements were collected or curated—not that the two spellings alone represent different chemistry. Salt forms, charge states, and stereochemical specification are also worth checking in other pairs, but I cannot assign those as the cause from these rows or the MoleculeNet paper alone. A chemist can propose chemically plausible explanations; verifying one requires tracing the exact source records and assay context.
+My hypothesis is that these conflicts reflect label or source-record noise, or differences in how measurements were collected or curated—not that the two spellings alone represent different chemistry. Salt forms, charge states, and stereochemical specification are also worth checking in other pairs, but I cannot assign those as the cause from these rows or the MoleculeNet paper alone. A chemist can propose chemically plausible explanations but verifying one requires tracing the exact source records and assay context.
 
-That distinction matters. Canonicalization helps identify duplicate structures, but it cannot decide which conflicting experimental label is correct. Deleting one row would hide evidence instead of resolving it.
+And that distinction matters. Canonicalization helps identify duplicate structures, but it cannot decide which conflicting experimental label is correct. Deleting one row would hide evidence instead of resolving it.
 
 ## What I would do at 10 million rows
 
