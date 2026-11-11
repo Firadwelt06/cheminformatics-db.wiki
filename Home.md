@@ -1,8 +1,8 @@
-Welcome to the cheminformatics-db wiki!
+# Welcome to the cheminformatics-db wiki!
 # My database thought 2 rows matched. 1,367 did.
 
 ![Annotated EXPLAIN ANALYZE plan: PostgreSQL estimated 2 rows, while the query returned 1,367.]
-<img width="1600" height="800" alt="substructure-plan" src="https://github.com/user-attachments/assets/fc8ba62f-a539-471a-a919-d0f413f31ff1" />
+<img width="1600" height="700" alt="substructure-plan" src="https://github.com/user-attachments/assets/fc8ba62f-a539-471a-a919-d0f413f31ff1" />
 
 I ran a substructure query in PostgreSQL and looked at the plan. The planner expected two matching molecules. The query returned 1,367.
 
@@ -31,14 +31,14 @@ A substructure search asks whether a query pattern of atoms and bonds appears in
 These are different responsibilities. PostgreSQL's planner estimates and chooses a query plan; RDKit parses and evaluates chemistry. Good database design has to account for both.
 
 ![Schema diagram showing structures in molecules, source annotations in dataset_records, and rejected inputs in ingest_rejects.]
-<img width="1800" height="1260" alt="schema-diagram" src="https://github.com/user-attachments/assets/640b597b-5811-4008-ba09-9972848a684d" />
+<img width="1800" height="960" alt="schema-diagram" src="https://github.com/user-attachments/assets/640b597b-5811-4008-ba09-9972848a684d" />
 
 
 ## The empty-string bug hiding in plain sight
 
 There is a particularly sneaky edge case: RDKit treats an empty SMILES string as a valid molecule with zero atoms. A check like `mol IS NOT NULL` would accept it, and an ingestion pipeline could quietly store a junk row that isn't a chemical structure at all.
 
-![RDKit query output: empty SMILES returns a non-NULL molecule with zero atoms; a pentavalent-carbon SMILES is rejected.]<img width="1600" height="900" alt="evidence-empty-smiles" src="https://github.com/user-attachments/assets/fea8329d-eee6-448d-890d-320eab93d052" />
+![RDKit query output: empty SMILES returns a non-NULL molecule with zero atoms; a pentavalent-carbon SMILES is rejected.]<img width="1600" height="700" alt="evidence-empty-smiles" src="https://github.com/user-attachments/assets/fea8329d-eee6-448d-890d-320eab93d052" />
 
 
 The loader therefore checks atom count as well as parse success and routes null parses or zero-atom molecules into `ingest_rejects`. The current CSV run had 2,039 rows, zero rejects, and 1,975 distinct molecules. That clean result doesn't make the guard unnecessary; it means the guard did its job on this file and is ready for dirtier inputs.
@@ -61,7 +61,7 @@ WHERE m.mol_id IN (
 ORDER BY m.mol_id, r.row_idx;
 ```
 
-![Query output for molecule 961: two aspirin SMILES variants share a canonical molecule ID but have labels 0 and 1.]<img width="1600" height="900" alt="evidence-duplicate-labels" src="https://github.com/user-attachments/assets/3b919f6d-5750-4156-ac10-1c04f3a5ff86" />
+![Query output for molecule 961: two aspirin SMILES variants share a canonical molecule ID but have labels 0 and 1.]<img width="1600" height="700" alt="evidence-duplicate-labels" src="https://github.com/user-attachments/assets/3b919f6d-5750-4156-ac10-1c04f3a5ff86" />
 
 Look at the raw strings, not just the labels. For example, one conflicting pair is aspirin written as `CC(=O)Oc1ccccc1C(O)=O` and `C1=CC=CC(=C1C(O)=O)OC(C)=O`. Those are different SMILES traversals of the same familiar structure; the database links both records to the same canonical molecule, yet one is labeled 0 and the other 1.
 
